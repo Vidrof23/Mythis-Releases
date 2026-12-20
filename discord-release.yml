@@ -1,0 +1,64 @@
+name: Annonce Discord
+
+# À chaque nouvelle version publiée (onglet Releases), un message part
+# automatiquement dans le salon #annonces du serveur Discord Mythis.
+on:
+  release:
+    types: [published]
+
+jobs:
+  annonce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Envoyer l'annonce sur Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TAG: ${{ github.event.release.tag_name }}
+          NOM: ${{ github.event.release.name }}
+          LIEN: ${{ github.event.release.html_url }}
+          NOTES: ${{ github.event.release.body }}
+          ASSETS: ${{ toJSON(github.event.release.assets) }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${WEBHOOK:-}" ]; then
+            echo "Le secret DISCORD_WEBHOOK_URL est absent : rien n'est envoyé."
+            exit 1
+          fi
+
+          TITRE="${NOM:-$TAG}"
+          if [ -z "${NOTES// }" ]; then
+            NOTES="Pas de patch notes pour cette version."
+          fi
+
+          jq -n \
+            --arg titre "Mythis $TITRE est disponible !" \
+            --arg lien "$LIEN" \
+            --arg notes "$NOTES" \
+            --argjson assets "$ASSETS" \
+            '
+            ($assets | map("[" + .name + "](" + .browser_download_url + ")") | join("\n")) as $fichiers
+            | {
+                username: "Mythis",
+                allowed_mentions: { parse: [] },
+                embeds: [{
+                  title: $titre,
+                  url: $lien,
+                  color: 16103424,
+                  description: (
+                    "## Patch notes\n" +
+                    (if ($notes | length) > 3300 then ($notes | .[0:3300]) + "…\n\n[Lire la suite](" + $lien + ")" else $notes end)
+                  ),
+                  fields: [{
+                    name: "Télécharger",
+                    value: (if $fichiers == "" then "[Page de la version](" + $lien + ")" else $fichiers + "\n\n[Page de la version](" + $lien + ")" end)
+                  }],
+                  footer: { text: "Merci de tester et de donner vos retours dans les salons bêta !" }
+                }]
+              }
+            ' > payload.json
+
+          curl --fail --silent --show-error \
+            -H "Content-Type: application/json" \
+            -d @payload.json \
+            "$WEBHOOK"
